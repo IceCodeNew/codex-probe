@@ -494,8 +494,9 @@ DONE_LOCK_TTL_SECONDS = 12 * 3600
 ERROR_LOCK_TTL_SECONDS = 300
 
 
-def short_verdict_label(overall: str | None) -> str:
-    return {"ok": "正常", "degraded": "疑似降智", "error": "检测异常"}.get(overall or "", "未知")
+def short_verdict_label(overall: str | None) -> str | None:
+    # Silent on healthy results so normal sessions never produce desktop noise.
+    return {"ok": None, "degraded": "疑似降智", "error": "检测异常"}.get(overall, "未知")
 
 
 def send_notification(body: str, notify_cmd: str | None = None) -> None:
@@ -565,7 +566,8 @@ def run_hook_worker(args: argparse.Namespace) -> int:
         return rc
     except OSError:
         pass
-    send_notification(label, args.notify_cmd)
+    if label:
+        send_notification(label, args.notify_cmd)
     return rc
 
 
@@ -586,7 +588,8 @@ def run_hook(args: argparse.Namespace) -> int:
         if existing is not None and not expired:
             res = existing.get("result") if isinstance(existing.get("result"), dict) else {}
             verdict = res.get("verdict") if isinstance(res.get("verdict"), dict) else {}
-            note = "沿用:" + ("检测中" if existing.get("status") == "running" else short_verdict_label(verdict.get("overall")))
+            cached = "检测中" if existing.get("status") == "running" else short_verdict_label(verdict.get("overall"))
+            note = f"沿用:{cached}" if cached else None
         else:
             token, now = uuid.uuid4().hex, time.time()
             write_lock_json(lock_path, {"status": "running", "token": token, "started_at": dt.datetime.now().isoformat(timespec="seconds"), "started_at_epoch": now, "expires_at_epoch": now + 2 * args.timeout + 60})

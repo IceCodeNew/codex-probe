@@ -12,10 +12,11 @@ class SseHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
         self.server.requests.append(body)  # type: ignore[attr-defined]
+        top_p = getattr(self.server, "top_p", 1.0)
         events = [
-            {"type": "response.created", "response": {"model": body.get("model"), "top_p": 1.0}},
+            {"type": "response.created", "response": {"model": body.get("model"), "top_p": top_p}},
             {"type": "response.output_text.delta", "delta": "beep" if "input_audio" in json.dumps(body) else "OK"},
-            {"type": "response.completed", "response": {"top_p": 1.0, "usage": {"total_tokens": 5}}},
+            {"type": "response.completed", "response": {"top_p": top_p, "usage": {"total_tokens": 5}}},
         ]
         payload = "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode()
         self.send_response(200)
@@ -48,6 +49,7 @@ class HookTests(unittest.TestCase):
         self.auth.write_text(json.dumps({"tokens": {"access_token": "tok", "account_id": "acc"}}))
         self.server.requests.clear()  # type: ignore[attr-defined]
         self.server.delay = 0.0  # type: ignore[attr-defined]
+        self.server.top_p = 1.0  # type: ignore[attr-defined]
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp)
@@ -68,10 +70,10 @@ class HookTests(unittest.TestCase):
     def _notes(self) -> list[str]:
         return self.notify_log.read_text().splitlines() if self.notify_log.exists() else []
 
-    def _wait_done(self, timeout: float = 10) -> dict:
+    def _wait_done(self, timeout: float = 10, since: float = 0) -> dict:
         end = time.time() + timeout
         while time.time() < end:
-            if self.lock.exists() and (data := json.loads(self.lock.read_text())).get("status") == "done":
+            if self.lock.exists() and (data := json.loads(self.lock.read_text())).get("status") == "done" and data.get("finished_at_epoch", 0) > since:
                 return data
             time.sleep(0.05)
         raise AssertionError("probe did not finish in time")
@@ -91,11 +93,9 @@ class HookTests(unittest.TestCase):
         self.assertEqual(self._run_hook().returncode, 0)
         done = self._wait_done()
         self.assertEqual((done["exit_code"], done["result"]["verdict"]["overall"], len(self.server.requests)), (0, "ok", 2))
-        end = time.time() + 5
-        while time.time() < end and "正常" not in self._notes():
-            time.sleep(0.05)
-        self.assertEqual(self._notes(), ["正常"])
-        self.assertEqual((self._run_hook().returncode, self._notes()[-1], len(self.server.requests)), (0, "沿用:正常", 2))
+        time.sleep(0.3)
+        self.assertEqual(self._notes(), [])
+        self.assertEqual((self._run_hook().returncode, self._notes(), len(self.server.requests)), (0, [], 2))
 
         self.server.requests.clear()  # type: ignore[attr-defined]
         fresh = {"status": "done", "finished_at_epoch": time.time() - 11 * 3600, "result": {"verdict": {"overall": "degraded"}}}
@@ -114,6 +114,15 @@ class HookTests(unittest.TestCase):
         self.assertEqual((self._run_hook().returncode, self.server.requests, self._notes()[-1]), (0, [], "沿用:检测异常"))
         self.lock.write_text(json.dumps(dict(err, finished_at_epoch=time.time() - 400)))
         self.assertEqual((self._run_hook().returncode, self._wait_done()["exit_code"], len(self.server.requests)), (0, 0, 2))
+
+        self.server.requests.clear()  # type: ignore[attr-defined]
+        self.server.top_p = 0.98  # type: ignore[attr-defined]
+        self.lock.unlink()
+        t0 = time.time()
+        self.assertEqual((self._run_hook().returncode, self._wait_done(since=t0)["exit_code"], self._notes()[-1]), (0, 1, "疑似降智"))
+        self.server.top_p = 1.0  # type: ignore[attr-defined]
+        self.lock.write_text(json.dumps(dict(err, finished_at_epoch=time.time(), result={"verdict": {"overall": "degraded"}})))
+        self.assertEqual((self._run_hook().returncode, self._notes()[-1]), (0, "沿用:疑似降智"))
 
         self.server.requests.clear()  # type: ignore[attr-defined]
         self.lock.write_text('{"status": "runn')

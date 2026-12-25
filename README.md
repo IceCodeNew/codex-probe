@@ -78,7 +78,7 @@ python3 codex_probe.py --color
 
 ## Codex 新会话自动探针（Hook）
 
-通过 `SessionStart`（`matcher = startup`，`async: true`）在新建会话时后台执行探针，不阻塞启动，并在完成或命中缓存时通过系统通知（macOS `osascript` / Linux `notify-send`）发送极简结论（`正常` / `疑似降智` / `检测异常` 或 `沿用:<结果>`）。Hook 模式依赖 POSIX `fcntl`，支持 macOS 与 Linux：
+通过 `SessionStart`（`matcher = startup`，`async: true`）在新建会话时后台执行探针，不阻塞启动。**结果正常时保持静默**，仅在疑似降智或检测异常（含缓存结果）时通过系统通知（macOS `osascript` / Linux `notify-send`）发送极简提示（`疑似降智` / `检测异常` 或 `沿用:疑似降智` / `沿用:检测异常`）。Hook 模式依赖 POSIX `fcntl`，支持 macOS 与 Linux：
 
 - 锁文件默认 `${CODEX_HOME:-~/.codex}/codex-probe.lock`（可用 `--lock-file` 指定）；无锁或过期时后台重测并写回结果，未过期则跳过并沿用上次结果。
 - 正常/降智结果默认缓存 **12 小时**（可用 `--lock-ttl <秒>` 调整），检测异常仅缓存 **5 分钟**，未完成的运行锁超过 `2 × timeout + 60` 秒自动回收；删锁 `rm ~/.codex/codex-probe.lock` 可立即重测。
